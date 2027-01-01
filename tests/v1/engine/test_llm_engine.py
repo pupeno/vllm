@@ -294,8 +294,10 @@ def test_llm_engine_parallel_sampling_output_kind(
 
         request_outputs_by_step = []
         while engine.has_unfinished_requests():
-            # Token lists can be updated in place by subsequent engine steps.
-            request_outputs_by_step.append(deepcopy(engine.step()))
+            # Keep each output and its snapshot to detect changes by later steps.
+            request_outputs_by_step.append(
+                [(output, deepcopy(output)) for output in engine.step()]
+            )
 
     # Streaming updates may contain only a subset of the parallel completions.
     # Keep each completion's history, including its final update, by index.
@@ -303,15 +305,17 @@ def test_llm_engine_parallel_sampling_output_kind(
     updates_by_index: dict[int, list[CompletionOutput]] = {i: [] for i in range(n)}
     finished_indices: set[int] = set()
 
-    for request_output in chain.from_iterable(request_outputs_by_step):
-        assert request_output.request_id == request_id
+    for original, snapshot in chain.from_iterable(request_outputs_by_step):
+        assert original.request_id == snapshot.request_id == request_id
+        assert original.finished == snapshot.finished
+        assert original.outputs == snapshot.outputs
 
-        indices = [completion.index for completion in request_output.outputs]
+        indices = [completion.index for completion in snapshot.outputs]
         assert indices
         assert len(indices) == len(set(indices))
         assert set(indices) <= expected_indices
 
-        for completion in request_output.outputs:
+        for completion in snapshot.outputs:
             index = completion.index
             assert index not in finished_indices, "Completion emitted after finishing"
             updates_by_index[index].append(completion)
@@ -321,7 +325,7 @@ def test_llm_engine_parallel_sampling_output_kind(
                 finished_indices.add(index)
 
         # The parent finishes exactly when all of its completions have finished.
-        assert request_output.finished == (finished_indices == expected_indices)
+        assert snapshot.finished == (finished_indices == expected_indices)
 
     assert finished_indices == expected_indices
 
